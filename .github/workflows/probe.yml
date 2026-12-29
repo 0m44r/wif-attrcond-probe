@@ -1,14 +1,32 @@
 name: probe
-on:
-  push:
-    branches: [main]
-  workflow_dispatch:
+on: workflow_dispatch
 permissions:
   id-token: write
   contents: read
 jobs:
-  p:
+  ats:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - run: python3 probe.py
+      - name: mint a Google-audience OIDC token and call the gateway (GET only)
+        run: |
+          set -u
+          AUD="https://to-jira-dot-sc-ats.appspot.com"
+          URL="https://to-jira-dot-sc-ats.appspot.com/rest/api/2/serverInfo"
+          TOK=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+                "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUD" | python3 -c 'import sys,json;print(json.load(sys.stdin)["value"])')
+          echo "token minted: length ${#TOK}, issuer/aud below (claims only, signature NOT printed)"
+          python3 - "$TOK" <<'PY'
+import sys,base64,json
+p=sys.argv[1].split('.')[1]; p+='='*(-len(p)%4)
+c=json.loads(base64.urlsafe_b64decode(p))
+print({k:c.get(k) for k in ('iss','aud','sub','repository','exp')})
+PY
+          echo "--- ARM A: control, no credential header ---"
+          curl -sS -o a.out -w 'status=%{http_code}\n' "$URL"; cat a.out; echo
+          echo "--- ARM B: genuine GitHub-signed OIDC token in SC-LCA-1 ---"
+          curl -sS -o b.out -w 'status=%{http_code}\n' -H "SC-LCA-1: $TOK" "$URL"; cat b.out; echo
+          echo "--- ARM C: same token as Authorization bearer ---"
+          curl -sS -o c.out -w 'status=%{http_code}\n' -H "Authorization: Bearer $TOK" "$URL"; cat c.out; echo
+          echo "--- DIFF ---"
+          cmp -s a.out b.out && echo "B identical to control" || echo "** B DIFFERS FROM CONTROL **"
+          cmp -s a.out c.out && echo "C identical to control" || echo "** C DIFFERS FROM CONTROL **"
